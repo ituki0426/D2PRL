@@ -1,15 +1,16 @@
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset
 import os
 import cv2
 import skimage
 from skimage import io
 import numpy as np
-import torch
 from torchvision import transforms
 import random
 from io import BytesIO
-from PIL import Image, ImageEnhance, ImageFile
+from PIL import Image, ImageFile
+
 ImageFile.LOAD_TRUNCATED_IMAGES = True
+
 
 def JP_IO(img):
     QF_list = [40, 50, 60, 70, 80, 90, 100]
@@ -24,23 +25,25 @@ def JP_IO(img):
     image = np.array(image)
     return image
 
+
 def noise(img):
     mean = 0
     var_list = [0.009, 0.005, 0.0005]
     var = random.choice(var_list)
     image = np.array(img / 255, dtype=float)
-    noise = np.random.normal(mean, var ** 0.5, image.shape)
+    noise = np.random.normal(mean, var**0.5, image.shape)
     out = image + noise
     out = np.clip(out, 0, 1.0)
     out = np.uint8(out * 255)
     return np.array(out)
 
+
 class Config(object):
     def __init__(self, **kwargs):
         self.kwargs = kwargs
-        print('\nParameters...')
+        print("\nParameters...")
         for k, v in self.kwargs.items():
-            print('%-10s: %s' % (k, v))
+            print("%-10s: %s" % (k, v))
 
     def __getattr__(self, name):
         if name in self.kwargs:
@@ -61,16 +64,14 @@ class CustomTransform:
         if img is not None:
             img = skimage.img_as_float32(img)
             if img.shape[0] != self.size[0] or img.shape[1] != self.size[1]:
-                img = cv2.resize(
-                    img, self.size, interpolation=cv2.INTER_LINEAR)
+                img = cv2.resize(img, self.size, interpolation=cv2.INTER_LINEAR)
 
         if mask is not None:
             if mask.shape[0] != self.size[0] or mask.shape[1] != self.size[1]:
-                mask = cv2.resize(
-                    mask, self.size, interpolation=cv2.INTER_NEAREST)
+                mask = cv2.resize(mask, self.size, interpolation=cv2.INTER_NEAREST)
         return img, mask
 
-    def __call__(self, img=None, mask=None, other_tfm=None,target_trm=None):
+    def __call__(self, img=None, mask=None, other_tfm=None, target_trm=None):
         img, mask = self.resize(img, mask)
         if other_tfm is not None:
             img = other_tfm(img)
@@ -85,7 +86,9 @@ class CustomTransform:
 
 
 class Data(Dataset):
-    def __init__(self, cfg, train_path=None, val_path=None, casia_path=None, train_flag=True):
+    def __init__(
+        self, cfg, train_path=None, val_path=None, casia_path=None, train_flag=True
+    ):
         self.cfg = cfg
         self.flag = train_flag
         self.size = cfg.size
@@ -97,56 +100,56 @@ class Data(Dataset):
         if cfg is not None:
             self.transform = CustomTransform(size=cfg.size)
         if train_path != None:
-            self.sample1 = os.listdir(train_path + '/image')
-        if val_path != None:
-            self.sample2 = os.listdir(val_path + '/image')
-        if casia_path != None:
-            self.sample3 = os.listdir(casia_path + '/image')
+            self.sample1 = os.listdir(train_path + "/train_images/forged")
 
     def __getitem__(self, idx):
 
-        if self.cfg.mode == 'train':
+        if self.cfg.mode == "train":
             name = self.sample1[idx]
-            image = io.imread(self.train_path + '/image/' + name)
+            image = io.imread(self.train_path + "/train_images/forged/" + name)
+            if image.ndim == 2:
+                # (H, W) -> (H, W, 3)
+                image = np.stack([image] * 3, axis=-1)
+            elif image.ndim == 3:
+                if image.shape[2] == 1:
+                    # (H, W, 1) -> (H, W, 3)
+                    image = np.repeat(image, 3, axis=2)
+                else:
+                    # (H, W, 3+) -> 先頭3chだけ
+                    image = image[:, :, :3]
+            else:
+                raise ValueError(f"Unexpected image shape: {image.shape}")
 
-            if image.size < 1024*1024*2:
-                image = np.expand_dims(image, axis=2)
-                image = np.repeat(image, 3, 2)
-            mask = cv2.imread(self.train_path + '/mask/' + name).astype(np.float32)
-            mask = cv2.cvtColor(mask, cv2.COLOR_BGR2RGB)
+            mask_path = self.train_path + "/train_masks/" + name[:-4] + ".npy"
+            mask = np.load(mask_path)  # 例: (1, H, W)
+            # サンプル(1,H,W) なので先頭次元を落とす（チャンネル増やさない）
+            if mask.ndim == 3 and mask.shape[0] == 1:
+                mask = mask[0]  # -> (H, W)
+            mask = mask.astype(np.float32)
+            # 0/255の可能性もあるなら（あなたのサンプルは0/1なので分岐だけ）
+            if mask.max() > 1.0:
+                mask = mask / 255.0
 
-        if self.cfg.mode == 'valid':
-            name = self.sample2[idx]
-            image = io.imread(self.val_path + '/image/' + name)[:, :, :3]
-            mask = cv2.imread(self.val_path + '/mask/' + name[:-4]+'.png').astype(np.float32)
-            mask = cv2.cvtColor(mask, cv2.COLOR_BGR2RGB)
-
-        if self.cfg.mode == 'casia':
-            name = self.sample3[idx]
-            image = io.imread(self.casia_path + '/image/' + name)[:, :, :3]
-            mask = cv2.imread(self.casia_path + '/mask/' + name[:-4]+'.png').astype(np.float32)
-            mask = cv2.cvtColor(mask, cv2.COLOR_BGR2RGB)
-
-        mode_list = ['zero', 'zero', 'JC', 'JC', 'JC', 'NA']
+        mode_list = ["zero", "zero", "JC", "JC", "JC", "NA"]
         mode = random.choice(mode_list)
 
         if self.flag:
-            if mode == 'zero':
+            if mode == "zero":
                 image = image
-            elif mode == 'JC':
+            elif mode == "JC":
                 image = JP_IO(image)
-            elif mode == 'NA':
+            elif mode == "NA":
                 image = noise(image)
 
-        if np.max(mask)==255.0:
-            mask = mask/255
+        if np.max(mask) == 255.0:
+            mask = mask / 255
         img, cmd_mask = self.transform(image, mask, other_tfm=None, target_trm=None)
         return img, cmd_mask, name
 
     def __len__(self):
-        if self.cfg.mode == 'train':
+        if self.cfg.mode == "train":
             return len(self.sample1)
-        elif self.cfg.mode == 'valid':
+        elif self.cfg.mode == "valid":
             return len(self.sample2)
-        elif self.cfg.mode == 'casia':
+        elif self.cfg.mode == "casia":
             return len(self.sample3)
